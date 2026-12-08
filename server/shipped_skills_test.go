@@ -43,6 +43,15 @@ func TestShippedSkillsParseCleanly(t *testing.T) {
 		if sk.Description == "" {
 			t.Errorf("skill %s: empty description after parse", e.Name())
 		}
+		if strings.HasPrefix(e.Name(), "strix-") && sk.Name != e.Name() {
+			t.Errorf("skill %s: parsed name %q", e.Name(), sk.Name)
+		}
+	}
+	if _, ok := byDir["strix-xss"]; !ok {
+		t.Error("imported Strix xss playbook missing")
+	}
+	if _, ok := byDir["strix-catalog"]; !ok {
+		t.Error("Strix playbook catalog missing")
 	}
 	if _, ok := byDir["codeaudit"]; !ok {
 		t.Error("codeaudit skill missing from shipped skills")

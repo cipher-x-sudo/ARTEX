@@ -1,0 +1,15 @@
+Strix skill playbooks
+Source: https://github.com/usestrix/strix
+Commit: 3ff18754375a68d5dc8a9898a169a52d39702498
+Upstream path: strix/skills/
+License: Apache License 2.0. See LICENSE in this directory.
+
+These playbooks were adapted for ARTEX. Each one is a directory under skills/
+with a SKILL.md. The ARTEX name is the upstream name, underscores turned into
+hyphens, with a strix- prefix. An attribution note was added. Backtick
+references to other Strix skills were pointed at the new names.
+
+Strix does not offer analysis/, coordination/, or scan_modes/ as selectable
+skills (they are runtime prompts for its own agent). Those were not imported.
+The coding-agent skills in the upstream skills/ directory tell an agent how to
+run the Strix CLI or the managed cloud, so they were not imported either.
