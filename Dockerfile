@@ -309,6 +309,22 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
     && playwright install --with-deps chromium \
     && "$(npm root -g)/@playwright/mcp/node_modules/.bin/playwright-core" install chromium \
     && rm -rf /var/lib/apt/lists/*
+# Replace @playwright/mcp's bundled playwright-core with patchright-core: a patched
+# drop-in (same 1.66 API) that removes the CDP Runtime.enable automation leak and
+# other automation tells, so the shared browser is harder to detect. The shared
+# browser always connects over CDP (--cdp-endpoint) under ARTEX_SANDBOX=required,
+# so patchright-core never launches its own Chromium revision; capture (recording
+# proxy + SPKI pin) and operator take-over are unaffected. Verified API-compatible
+# with @playwright/mcp 0.0.86. Upgrade this alongside PLAYWRIGHT_MCP_VERSION.
+# Note: in a non-required (unsandboxed) setup the MCP would launch its own browser,
+# which patchright-core does not install here; this image targets required mode.
+ARG PATCHRIGHT_CORE_VERSION=1.66.1
+RUN npm install -g "patchright-core@${PATCHRIGHT_CORE_VERSION}" \
+    && CORE_DST="$(npm root -g)/@playwright/mcp/node_modules/playwright-core" \
+    && rm -rf "$CORE_DST" \
+    && cp -a "$(npm root -g)/patchright-core" "$CORE_DST" \
+    && node -e "require('$CORE_DST')" \
+    && echo "patchright-core ${PATCHRIGHT_CORE_VERSION} swapped into @playwright/mcp"
 # Agent processes run as the executor with HOME and XDG_CACHE_HOME in the data
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's
 # cache, which /root's 0711 lets the executor reach.
