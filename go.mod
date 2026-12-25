@@ -39,6 +39,7 @@ require (
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
+	github.com/refraction-networking/utls v1.8.2 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
@@ -99,3 +100,5 @@ require (
 )
 
 replace github.com/Autumn-27/norma => github.com/BaaRai/Norma v0.4.15
+
+replace github.com/lqqyt2423/go-mitmproxy => ./third_party/go-mitmproxy

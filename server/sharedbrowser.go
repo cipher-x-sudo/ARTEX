@@ -174,17 +174,19 @@ type sharedBrowser struct {
 	lease         sbLease
 	acks          map[string]time.Time // holder → time of its last ask_operator call
 	captcha       map[string]sbCaptcha // target id → detected human check
+	captchaClick  map[string]time.Time // target id → last Turnstile click
 }
 
 func newSharedBrowser(parent context.Context, cfg sharedBrowserConfig) *sharedBrowser {
 	return &sharedBrowser{
-		parent:   parent,
-		cfg:      cfg,
-		pages:    map[string]*sbPage{},
-		sessions: map[string]string{},
-		subs:     map[chan []byte]struct{}{},
-		acks:     map[string]time.Time{},
-		captcha:  map[string]sbCaptcha{},
+		parent:       parent,
+		cfg:          cfg,
+		pages:        map[string]*sbPage{},
+		sessions:     map[string]string{},
+		subs:         map[chan []byte]struct{}{},
+		acks:         map[string]time.Time{},
+		captcha:      map[string]sbCaptcha{},
+		captchaClick: map[string]time.Time{},
 	}
 }
 
@@ -333,15 +335,42 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		args = append(args, "--remote-debugging-pipe")
 	}
 	args = append(args,
+		"--disable-field-trial-config",
 		"--user-data-dir="+profileDir,
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--password-store=basic",
 		"--disable-dev-shm-usage",
 		"--disable-background-networking",
+		"--disable-background-timer-throttling",
+		"--disable-backgrounding-occluded-windows",
+		"--disable-back-forward-cache",
+		"--disable-breakpad",
+		"--disable-component-extensions-with-background-pages",
 		"--disable-component-update",
+		"--disable-edgeupdater",
+		"--disable-extensions",
+		"--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,DestroyProfileOnBrowserClose,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,AvoidCorsURLLoaderRestartOnRedirect,TcpPortRandomizationWin,OptimizationHints,NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
+		"--enable-features=CDPScreenshotNewSurface,SkipListAccountsWithoutGaiaCookies",
+		"--allow-pre-commit-input",
+		"--disable-hang-monitor",
+		"--disable-ipc-flooding-protection",
+		"--disable-popup-blocking",
+		"--disable-prompt-on-repost",
+		"--disable-renderer-backgrounding",
+		"--disable-updater-scheduler",
 		"--disable-sync",
 		"--disable-default-apps",
+		"--force-color-profile=srgb",
+		"--metrics-recording-only",
+		"--no-service-autorun",
+		"--disable-search-engine-choice-screen",
+		"--unsafely-disable-devtools-self-xss-warnings",
+		"--edge-skip-compat-layer-relaunch",
+		"--disable-stack-profiler",
+		"--disable-infobars",
+		"--do-not-de-elevate",
+		"--use-mock-keychain",
 		fmt.Sprintf("--window-size=%d,%d", sharedBrowserWidth, sharedBrowserHeight),
 	)
 	if goos == "linux" {
@@ -574,6 +603,26 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 		b.stopLocked()
 		return fmt.Errorf("watch browser tabs: %w", err)
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		b.mu.Lock()
+		havePages := len(b.pages) > 0
+		b.mu.Unlock()
+		if havePages || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	b.mu.Lock()
+	needTarget := len(b.pages) == 0
+	b.mu.Unlock()
+	if needTarget {
+		if _, err := conn.Call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank"}); err != nil {
+			b.stopLocked()
+			return fmt.Errorf("open initial tab: %w", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	go b.watch(cmd, conn, exited)
 	go b.captchaLoop(conn)
 	log.Printf("[browser] shared browser up (scope %s, profile %s, pipe=%v)", scope, profileDir, sharedBrowserUsesPipe)
@@ -717,6 +766,8 @@ func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage
 		b.mu.Lock()
 		pg := b.pages[ti.TargetID]
 		follow := false
+		created := pg == nil
+		navigated := false
 		if pg == nil {
 			pg = &sbPage{ID: ti.TargetID, created: now, changed: now}
 			b.pages[ti.TargetID] = pg
@@ -724,6 +775,7 @@ func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage
 		} else if pg.URL != ti.URL {
 			pg.changed = now
 			follow = true
+			navigated = true
 			delete(b.captcha, ti.TargetID) // re-checked on the new page
 		}
 		pg.URL, pg.Title = ti.URL, ti.Title
@@ -734,6 +786,9 @@ func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage
 			b.viewed = ti.TargetID
 		}
 		b.mu.Unlock()
+		if created || navigated {
+			go b.preparePageStealth(ti.TargetID)
+		}
 		if switchView {
 			go b.refreshScreencast()
 		}
@@ -750,6 +805,7 @@ func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage
 		delete(b.pages, p.TargetID)
 		delete(b.sessions, p.TargetID)
 		delete(b.captcha, p.TargetID)
+		delete(b.captchaClick, p.TargetID)
 		if b.viewed == p.TargetID {
 			b.viewed = b.newestPageLocked()
 			b.castSess = ""
@@ -847,6 +903,7 @@ func (b *sharedBrowser) session(ctx context.Context, targetID string) (string, *
 	b.mu.Lock()
 	b.sessions[targetID] = r.SessionID
 	b.mu.Unlock()
+	b.applyPageStealth(ctx, r.SessionID, conn)
 	return r.SessionID, conn, nil
 }
 
@@ -1322,7 +1379,7 @@ var captchaFrameHosts = []struct {
 }
 
 // humanCheckWording is the wording of human-verification interstitials.
-var humanCheckWording = regexp.MustCompile(`(?i)verify (that )?you('| a)re (a )?human|i('|’)?m not a robot|are you a robot|complete the security check|press (&|and) hold|checking (if the site connection is secure|your browser)|our systems have detected unusual traffic|please solve the challenge`)
+var humanCheckWording = regexp.MustCompile(`(?i)verif(y|ying|ies) (that )?you('| a)re (a )?(human|not a bot)|performing security verification|review the security of your connection|i('|’)?m not a robot|are you a robot|complete the security check|press (&|and) hold|checking (if the site connection is secure|your browser)|our systems have detected unusual traffic|please solve the challenge`)
 
 // classifyHumanCheck names the human check a page shows, or "" for none. frames
 // are the page's frame URLs; widget is a CAPTCHA kind the DOM probe found; text is
@@ -1355,7 +1412,7 @@ const humanCheckProbe = `(() => {
   const widgets = [
     ['.g-recaptcha, [data-sitekey][class*="recaptcha"]', 'reCAPTCHA'],
     ['.h-captcha, [data-hcaptcha-widget-id]', 'hCaptcha'],
-    ['.cf-turnstile, #challenge-form, #cf-challenge-running', 'Cloudflare Turnstile'],
+    ['.cf-turnstile, #challenge-form, #challenge-stage, #challenge-running, #cf-challenge-running', 'Cloudflare Turnstile'],
     ['#px-captcha', 'PerimeterX'],
     ['.geetest_holder, .geetest_panel', 'GeeTest'],
   ];
@@ -1479,14 +1536,13 @@ func (b *sharedBrowser) captchaLoop(conn *cdpConn) {
 		case <-b.parent.Done():
 			return
 		case <-t.C:
-			b.mu.Lock()
-			watching := len(b.subs) > 0
-			b.mu.Unlock()
-			if watching {
-				ctx, cancel := context.WithTimeout(b.parent, 5*time.Second)
-				b.scanCaptchas(ctx)
-				cancel()
+			if os.Getenv("ARTEX_BROWSER_CAPTCHA_SCAN") == "false" {
+				continue
 			}
+			ctx, cancel := context.WithTimeout(b.parent, 5*time.Second)
+			b.scanCaptchas(ctx)
+			cancel()
+			b.autoClickTurnstile(b.parent)
 		}
 	}
 }
