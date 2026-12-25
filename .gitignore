@@ -89,5 +89,8 @@ benchmark-results/
 /rea/
 /rea-share/
 
+# vendored HexStrike MCP server build (local only)
+/hexstrike/
+
 # ignore local docker compose override
 /docker-compose.override.yml
