@@ -34,10 +34,19 @@ func TestMCPProfilesAreAdministratorConfiguration(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := LoadMCPProfiles(p)
-		wantOK := raw == `{"rea":{"image":"tools:local","command":"/usr/bin/rea","memory_mib":4096}}`
+		wantOK := raw == `{"rea":{"image":"tools:local","command":"/usr/bin/rea","memory_mib":4096}}` || raw == `{"rea":{"image":"tools:local","command":"/usr/bin/rea","memory_mib":4096,"cpus":8}}`
 		if (err == nil) != wantOK {
 			t.Fatalf("load %s: %v", raw, err)
 		}
+	}
+}
+
+func TestMCPProfileNanoCPUs(t *testing.T) {
+	if got := (MCPProfile{}).nanoCPUs(); got != 2_000_000_000 {
+		t.Fatalf("default = %d", got)
+	}
+	if got := (MCPProfile{CPUs: 8}).nanoCPUs(); got != 8_000_000_000 {
+		t.Fatalf("cpus 8 = %d", got)
 	}
 }
 

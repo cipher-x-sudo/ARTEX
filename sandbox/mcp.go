@@ -31,6 +31,7 @@ type MCPProfile struct {
 	Args      []string          `json:"args,omitempty"`
 	Env       map[string]string `json:"env,omitempty"`
 	MemoryMiB int64             `json:"memory_mib"`
+	CPUs      float64           `json:"cpus,omitempty"` // 0 = default 2
 }
 
 func LoadMCPProfiles(path string) (map[string]MCPProfile, error) {
@@ -55,8 +56,8 @@ func LoadMCPProfiles(path string) (map[string]MCPProfile, error) {
 		return nil, errors.New("at most 16 MCP profiles are supported")
 	}
 	for name, p := range profiles {
-		if !mcpNameRE.MatchString(name) || p.Image == "" || !filepath.IsAbs(p.Command) || p.MemoryMiB < 128 || p.MemoryMiB > 32768 {
-			return nil, fmt.Errorf("invalid MCP profile: require name, image, absolute command and memory_mib (128..32768)")
+		if !mcpNameRE.MatchString(name) || p.Image == "" || !filepath.IsAbs(p.Command) || p.MemoryMiB < 128 || p.MemoryMiB > 32768 || (p.CPUs != 0 && (p.CPUs < 0.5 || p.CPUs > 64)) {
+			return nil, fmt.Errorf("invalid MCP profile: require name, image, absolute command, memory_mib (128..32768) and optional cpus (0.5..64)")
 		}
 		for _, value := range append([]string{p.Image, p.Command}, p.Args...) {
 			if strings.ContainsFunc(value, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
@@ -146,4 +147,12 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeRunnerJSON(w, 200, out)
+}
+
+// nanoCPUs is the profile's Docker CPU limit; unset keeps the 2-CPU default.
+func (p MCPProfile) nanoCPUs() int64 {
+	if p.CPUs == 0 {
+		return 2_000_000_000
+	}
+	return int64(p.CPUs * 1e9)
 }
