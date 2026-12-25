@@ -831,6 +831,22 @@ func (s *Server) invalidateTaskAgents() {
 	s.taskAgentMu.Unlock()
 }
 
+type liveWireRuntime struct{ s *Server }
+
+func (r liveWireRuntime) Recorder() agent.WireRecorder {
+	if r.s == nil || r.s.m == nil || r.s.m.traffic == nil || !r.s.m.TrafficEnabled() {
+		return nil
+	}
+	return r.s.m.traffic
+}
+
+func (r liveWireRuntime) UpstreamProxy() string {
+	if r.s == nil || r.s.m == nil {
+		return ""
+	}
+	return r.s.m.GlobalProxy()
+}
+
 func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	s.taskAgentMu.Lock()
 	defer s.taskAgentMu.Unlock()
@@ -844,7 +860,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	window := workerRuntime.CompactionWindow()
 	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
-	wk.SetFindingRecorder(s.evidenceStore())
+	wk.SetFindingRecorder(s.taskFindingRecorder())
 	wk.SetTriageClient(s.triageClient()) // advisory dedup on report_finding (nil = off)
 	s.applyTriageThreshold()             // stored suppression threshold (cheap, idempotent)
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
@@ -855,11 +871,18 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	if s.m.traffic != nil {
 		wk.SetGateTraffic(s.m.traffic)
+		if s.m.TrafficEnabled() {
+			wk.SetWireRuntime(liveWireRuntime{s: s})
+		}
 	}
 	wk.SetWebSearch(s.webSearchFor("worker"))
 	wk.SetConstraintInject(s.constraintInjectWorker) // operation-constraint injection into the worker (configurable, on by default)
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
-	pl.SetFindingRecorder(s.evidenceStore())
+	// The planner's run budget bounds one planning round the same way the worker's
+	// bounds one intent: Planner.Plan turns it into MaxDuration (plus the round
+	// context deadline), so a stalled provider cannot hang a round forever.
+	pl.SetRunTimeout(time.Duration(s.agentRunSeconds("planner")) * time.Second)
+	pl.SetFindingRecorder(s.taskFindingRecorder())
 	pl.SetTriageClient(s.triageClient()) // the planner registers findings too (wrap-up paths)
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
@@ -868,6 +891,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetEgressDenials(s.taskEgressDenials)          // hosts the sandbox proxy refused, and which are approved since
 	pl.SetPassiveSignals(s.taskPassiveTrafficSignals) // zero-token passive leads from recorded traffic on declared scope hosts
+	pl.SetProxyStacks(s.taskProxyStacks)              // field-aware passive proxy-stack topology on declared scope assets
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	pl.SetWebSearch(s.webSearchFor("planner"))
@@ -877,12 +901,13 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction uses Complete to generate the body in one shot.
 	compactor := agent.NewCompactor(plannerRuntime, "task-router")
 	compactor.SetMaxTokens(plannerRuntime.maxTokens) // a larger profile cap leaves room for thinking (#1413)
+	compactor.SetWindow(plannerRuntime.CompactionWindow)
 	pl.SetCompactor(compactor)
 	// RSI shadow mode: select evidence-backed lessons for this task. Off by
 	// default; shadow logs what would be shown, inject appends the block.
 	s.wireTaskLessons(t, wk, pl)
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
-	main.SetFindingRecorder(s.evidenceStore())
+	main.SetFindingRecorder(s.taskFindingRecorder())
 	main.SetCompactionWindowResolver(mainRuntime.CompactionWindow)
 	main.SetNonStreaming(mainRuntime.nonStreaming)
 	main.SetMaxTokens(mainRuntime.maxTokens)
@@ -896,6 +921,21 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	}
 	s.taskAgents[t.ID] = bundle
 	return bundle
+}
+
+// resetTaskFrontierGate clears in-memory planner completeness-gate state for an
+// already cached task planner without constructing a bundle if none exists yet.
+func (s *Server) resetTaskFrontierGate(taskID string) {
+	n, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || n <= 0 {
+		return
+	}
+	s.taskAgentMu.Lock()
+	bundle := s.taskAgents[taskID]
+	s.taskAgentMu.Unlock()
+	if bundle != nil && bundle.pl != nil {
+		bundle.pl.ResetFrontierGate(n)
+	}
 }
 
 func (s *Server) syncTaskLLMState(pt *db.Task) {
