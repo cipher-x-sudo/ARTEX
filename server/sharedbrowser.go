@@ -316,8 +316,9 @@ func findChromium() (string, error) {
 //     TCP port so agent Bash cannot connect directly to Chromium).
 //   - Never passes --ignore-certificate-errors; trusts only ARTEX's capture CA
 //     SPKI pin (--ignore-certificate-errors-spki-list) when caSPKI is non-empty.
-//   - Never passes anti-bot stealth flags (--disable-blink-features=AutomationControlled
-//     or --user-agent HeadlessChrome rewriting).
+//   - Anti-bot stealth flags (--disable-blink-features=AutomationControlled and a
+//     software WebGL context) are off by default; opt in with ARTEX_BROWSER_STEALTH=true,
+//     and only in headed mode (headless keeps the hardened, detectable defaults).
 func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []string {
 	var args []string
 	if !headed {
@@ -354,6 +355,17 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 	if caSPKI != "" {
 		// Pin only ARTEX's recording-proxy CA public key; never disable TLS verification globally.
 		args = append(args, "--ignore-certificate-errors-spki-list="+caSPKI)
+	}
+	// Opt-in anti-bot stealth, headed only: hide the automation flag so
+	// navigator.webdriver reads false, and give Chromium a software WebGL context
+	// (Xvfb has no GPU, so WebGL probes otherwise see "no webgl context").
+	if headed && os.Getenv("ARTEX_BROWSER_STEALTH") == "true" {
+		args = append(args,
+			"--disable-blink-features=AutomationControlled",
+			"--use-gl=angle",
+			"--use-angle=swiftshader",
+			"--enable-unsafe-swiftshader",
+		)
 	}
 	return append(args, "about:blank")
 }
