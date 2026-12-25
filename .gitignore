@@ -85,5 +85,9 @@ benchmark-results/
 .cursorindexingignore
 .cursor/
 
+# host-side REA MCP runtime (logs written to ./rea/logs, shared dir for the desktop overlay)
+/rea/
+/rea-share/
+
 # ignore local docker compose override
 /docker-compose.override.yml
