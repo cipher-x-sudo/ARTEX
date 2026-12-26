@@ -31,8 +31,6 @@ RUN --mount=type=cache,target=/src/web/.next/cache npm run build:static
 FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
-# Local replaced module go.mod must be present before go mod download.
-COPY third_party/go-mitmproxy/go.mod ./third_party/go-mitmproxy/go.mod
 RUN go mod download
 COPY . .
 # Reuse the frontend built above; build.sh skips its own frontend step.

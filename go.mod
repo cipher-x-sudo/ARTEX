@@ -101,4 +101,4 @@ require (
 
 replace github.com/Autumn-27/norma => github.com/BaaRai/Norma v0.4.15
 
-replace github.com/lqqyt2423/go-mitmproxy => ./third_party/go-mitmproxy
+replace github.com/lqqyt2423/go-mitmproxy => github.com/cipher-x-sudo/go-mitmproxy v1.9.6-artex.1
