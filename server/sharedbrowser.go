@@ -1441,14 +1441,35 @@ func (b *sharedBrowser) scanCaptchas(ctx context.Context) {
 	b.mu.Lock()
 	ids := make([]string, 0, len(b.pages))
 	urls := map[string]string{}
+	titles := map[string]string{}
+	settled := map[string]bool{}
+	now := time.Now()
 	for id, p := range b.pages {
 		ids = append(ids, id)
 		urls[id] = p.URL
+		titles[id] = p.Title
+		settled[id] = now.Sub(p.changed) >= 5*time.Second
 	}
 	b.mu.Unlock()
 	changed := false
 	for _, id := range ids {
 		if strings.HasPrefix(urls[id], "about:") || strings.HasPrefix(urls[id], "chrome") {
+			continue
+		}
+		// Let a fresh navigation settle before touching the page with CDP.
+		if !settled[id] {
+			continue
+		}
+		// Never run Runtime.evaluate on Cloudflare's own challenge interstitial:
+		// repeated CDP evaluation while it is verifying a browser can keep it
+		// stuck/looping. It resolves by itself and then normal scanning resumes.
+		if isCloudflareChallengePage(urls[id], titles[id]) {
+			b.mu.Lock()
+			if _, had := b.captcha[id]; had {
+				delete(b.captcha, id)
+				changed = true
+			}
+			b.mu.Unlock()
 			continue
 		}
 		kind := b.inspectTab(ctx, id, urls[id])
@@ -1466,6 +1487,14 @@ func (b *sharedBrowser) scanCaptchas(ctx context.Context) {
 	if changed {
 		b.broadcastStatus()
 	}
+}
+
+func isCloudflareChallengePage(url, title string) bool {
+	u := strings.ToLower(url)
+	t := strings.ToLower(title)
+	return strings.Contains(u, "__cf_chl") ||
+		strings.Contains(t, "just a moment") ||
+		strings.Contains(t, "attention required")
 }
 
 func (b *sharedBrowser) inspectTab(ctx context.Context, id, pageURL string) string {
